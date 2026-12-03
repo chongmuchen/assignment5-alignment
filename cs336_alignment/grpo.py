@@ -17,12 +17,14 @@ def compute_group_normalized_rewards(raw_rewards, group_size, baseline="mean", a
                                      advantage_normalizer="std"):
     if group_size < 1 or raw_rewards.numel() % group_size:
         raise ValueError("The reward batch must contain complete groups")
-    if baseline != "mean" or advantage_normalizer != "std":
-        raise NotImplementedError("This step implements standard GRPO")
+    if baseline not in ("mean", "none") or advantage_normalizer not in ("std", "none"):
+        raise ValueError("Unknown baseline or advantage normalizer")
     groups = raw_rewards.reshape(-1, group_size)
     means = groups.mean(dim=-1, keepdim=True)
     spread = groups.std(dim=-1, keepdim=True, correction=min(1, group_size - 1))
-    advantages = (groups - means) / (spread + advantage_eps)
+    advantages = groups - means if baseline == "mean" else groups
+    if advantage_normalizer == "std":
+        advantages = advantages / (spread + advantage_eps)
     return advantages.reshape_as(raw_rewards), {"group_reward_std_mean": spread.mean().detach().item()}
 
 
@@ -36,10 +38,12 @@ def compute_policy_gradient_loss(raw_rewards_or_advantages, policy_log_probs, im
 
 def aggregate_loss_across_microbatch(per_token_policy_gradient_loss, mask, loss_normalization="sequence",
                                      normalization_constant=None):
-    if loss_normalization != "sequence":
-        raise NotImplementedError("This step implements sequence-averaged GRPO")
     per_sequence = per_token_policy_gradient_loss.masked_fill(~mask.bool(), 0).sum(dim=-1)
-    return (per_sequence / mask.sum(dim=-1).clamp_min(1)).mean()
+    if loss_normalization == "sequence":
+        return (per_sequence / mask.sum(dim=-1).clamp_min(1)).mean()
+    if loss_normalization == "constant" and normalization_constant is not None and normalization_constant > 0:
+        return per_sequence.sum() / normalization_constant
+    raise ValueError("Constant normalization requires a positive normalization constant")
 
 
 def grpo_train_step(model, tokenizer, optimizer, gradient_accumulation_steps, max_grad_norm,
