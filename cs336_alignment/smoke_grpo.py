@@ -38,7 +38,7 @@ def tiny_model(seed):
     return model, tokenizer
 
 
-def experiment(variant, seed, steps, importance="none"):
+def experiment(variant, seed, steps, importance="none", off_policy=False):
     model, tokenizer = tiny_model(seed)
     train = [("Question even", "yes"), ("Question odd", "no")]
     validation = train * 32
@@ -53,6 +53,7 @@ def experiment(variant, seed, steps, importance="none"):
         return {"format_reward": formatted, "answer_reward": correct, "reward": correct}
 
     reweighted = importance != "none"
+    train_batch_size = 8 if off_policy or reweighted else None
     config = TrainConfig(
         steps=steps,
         group_size=8,
@@ -63,7 +64,7 @@ def experiment(variant, seed, steps, importance="none"):
         seed=seed,
         variant=variant,
         normalization_constant=16,
-        train_batch_size=8 if reweighted else None,
+        train_batch_size=train_batch_size,
         importance=importance,
         cliprange=0.2 if reweighted else None,
     )
@@ -77,6 +78,9 @@ def experiment(variant, seed, steps, importance="none"):
         "importance": importance,
         "seed": seed,
         "steps": steps,
+        "rollout_batch_size": config.rollout_batch_size,
+        "train_batch_size": train_batch_size or config.rollout_batch_size,
+        "updates": len(gradient_norms),
         "initial_reward": baseline,
         "final_reward": final,
         "metrics": rows,
@@ -88,22 +92,28 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--model-out", type=Path)
     parser.add_argument("--steps", type=int, default=12)
+    cases = {"offpolicy_naive": ("grpo", True), "grpo_constant": ("grpo_constant", False)}
+    parser.add_argument("--case", choices=cases, help="run one specific coverage check with seed 0")
     args = parser.parse_args()
     torch.set_num_threads(1)
-    results = [
-        experiment(variant, seed, args.steps, importance)
-        for variant, importance in [
-            ("grpo", "none"),
-            ("dr_grpo", "none"),
-            ("rft", "none"),
-            ("maxrl", "none"),
-            ("rms_advantage", "none"),
-            ("grpo", "noclip"),
-            ("grpo", "grpo"),
-            ("grpo", "gspo"),
+    if args.case:
+        variant, off_policy = cases[args.case]
+        results = [experiment(variant, 0, args.steps, off_policy=off_policy)]
+    else:
+        results = [
+            experiment(variant, seed, args.steps, importance)
+            for variant, importance in [
+                ("grpo", "none"),
+                ("dr_grpo", "none"),
+                ("rft", "none"),
+                ("maxrl", "none"),
+                ("rms_advantage", "none"),
+                ("grpo", "noclip"),
+                ("grpo", "grpo"),
+                ("grpo", "gspo"),
+            ]
+            for seed in (0, 1, 2, 3)
         ]
-        for seed in (0, 1, 2, 3)
-    ]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, indent=2), encoding="utf-8")
     if args.model_out:
