@@ -34,10 +34,23 @@ def compute_group_normalized_rewards(raw_rewards, group_size, baseline="mean", a
 
 def compute_policy_gradient_loss(raw_rewards_or_advantages, policy_log_probs, importance_reweighting_method="none",
                                  old_log_probs=None, cliprange=None, response_mask=None):
-    if importance_reweighting_method != "none":
-        raise NotImplementedError("This step implements on-policy GRPO")
     advantages = raw_rewards_or_advantages.detach().reshape(-1, 1)
-    return -advantages * policy_log_probs, {}
+    if importance_reweighting_method == "none":
+        return -advantages * policy_log_probs, {}
+    if old_log_probs is None or old_log_probs.shape != policy_log_probs.shape:
+        raise ValueError("Importance reweighting requires matching behavior-policy log-probabilities")
+    log_ratio = policy_log_probs - old_log_probs.detach()
+    ratio = log_ratio.exp()
+    objective = advantages * ratio
+    if importance_reweighting_method == "noclip":
+        return -objective, {}
+    if importance_reweighting_method != "grpo" or cliprange is None or cliprange < 0:
+        raise ValueError("Clipped GRPO requires a nonnegative clip range")
+    clipped_objective = advantages * ratio.clamp(1 - cliprange, 1 + cliprange)
+    clipped = (clipped_objective < objective).detach()
+    eligible = torch.ones_like(clipped) if response_mask is None else response_mask.bool()
+    metrics = {"clip_count": (clipped & eligible).sum(), "clip_total": eligible.sum()}
+    return -torch.minimum(objective, clipped_objective), metrics
 
 
 def aggregate_loss_across_microbatch(per_token_policy_gradient_loss, mask, loss_normalization="sequence",
