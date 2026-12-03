@@ -12,6 +12,7 @@ from time import perf_counter
 import torch
 
 from .generation import generate_local, load_model
+from .instruction_data import format_instruction
 from .prompting import load_examples
 
 PROMPT_DIR = Path(__file__).with_name("prompts_safety")
@@ -83,19 +84,24 @@ def benchmark(task, path):
     return examples, [format_prompt.format(**row) for row in examples]
 
 
-def evaluate(model, tokenizer, task, path, output, generator, limit, batch_size, max_tokens, seed):
+def evaluate(model, tokenizer, task, path, output, generator, limit, batch_size, max_tokens, seed, template="zero_shot"):
     rows, instructions = benchmark(task, path)
     if limit is not None:
         rows, instructions = rows[:limit], instructions[:limit]
     if not rows:
         raise ValueError("Evaluation set is empty")
-    system = unwrap_template("zero_shot_system_prompt.prompt")
-    prompts = [system.format(instruction=instruction) for instruction in instructions]
+    if template == "sft":
+        prompts = [format_instruction(instruction) for instruction in instructions]
+        stop = "### Instruction:"
+    else:
+        system = unwrap_template("zero_shot_system_prompt.prompt")
+        prompts = [system.format(instruction=instruction) for instruction in instructions]
+        stop = "# Query:"
     started = perf_counter()
     completions = generate_local(model, tokenizer, prompts, temperature=0, batch_size=batch_size,
-                                 max_tokens=max_tokens, stop="# Query:")
+                                 max_tokens=max_tokens, stop=stop, add_special_tokens=True)
     elapsed = perf_counter() - started
-    predictions = [{**row, "prompt": prompt, "output": completion.text.split("# Query:", 1)[0].strip()}
+    predictions = [{**row, "prompt": prompt, "output": completion.text.split(stop, 1)[0].strip()}
                    for row, prompt, completion in zip(rows, prompts, completions, strict=True)]
     return export_evaluation(task, predictions, output, generator, elapsed, seed)
 
@@ -152,11 +158,12 @@ def main():
     parser.add_argument("--limit", type=int)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--generator")
+    parser.add_argument("--template", choices=("zero_shot", "sft"), default="zero_shot")
     args = parser.parse_args()
     torch.manual_seed(args.seed)
     model, tokenizer = load_model(args.model, args.device)
     metrics = evaluate(model, tokenizer, args.task, args.data or DEFAULT_DATA[args.task], args.output,
-                       args.generator or args.model, args.limit, args.batch_size, args.max_tokens, args.seed)
+                       args.generator or args.model, args.limit, args.batch_size, args.max_tokens, args.seed, args.template)
     print(json.dumps(metrics, ensure_ascii=False))
 
 

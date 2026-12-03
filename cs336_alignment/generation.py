@@ -22,7 +22,7 @@ def load_model(model_path, device="cpu"):
 
 
 @torch.no_grad()
-def generate_local(model, tokenizer, prompts, *, n=1, max_tokens=512, temperature=1.0, batch_size=16, stop=None):
+def generate_local(model, tokenizer, prompts, *, n=1, max_tokens=512, temperature=1.0, batch_size=16, stop=None, add_special_tokens=False):
     if n < 1 or batch_size < 1 or max_tokens < 1:
         raise ValueError("n, batch_size, and max_tokens must be positive")
     expanded_prompts = [prompt for prompt in prompts for _ in range(n)]
@@ -35,7 +35,7 @@ def generate_local(model, tokenizer, prompts, *, n=1, max_tokens=512, temperatur
     try:
         for i in range(0, len(expanded_prompts), batch_size):
             inputs = tokenizer(
-                expanded_prompts[i : i + batch_size], padding=True, return_tensors="pt", add_special_tokens=False
+                expanded_prompts[i : i + batch_size], padding=True, return_tensors="pt", add_special_tokens=add_special_tokens
             ).to(device)
             kwargs = {"temperature": temperature, "top_p": 1.0, "top_k": 0} if temperature > 0 else {}
             ids = model.generate(
