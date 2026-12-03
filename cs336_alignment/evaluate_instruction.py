@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from decimal import Decimal
 import json
 from pathlib import Path
 import random
@@ -11,9 +12,10 @@ from time import perf_counter
 import torch
 
 from .generation import generate_local, load_model
+from .prompting import load_examples
 
 PROMPT_DIR = Path(__file__).with_name("prompts_safety")
-DEFAULT_DATA = {"mmlu": Path("data/mmlu/test")}
+DEFAULT_DATA = {"mmlu": Path("data/mmlu/test"), "gsm8k": Path("data/gsm8k/test.jsonl")}
 
 
 def unwrap_template(filename):
@@ -43,9 +45,22 @@ def load_mmlu(path):
     return rows
 
 
+NUMBER_PATTERN = re.compile(r"[-+−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?")
+
+
+def parse_gsm8k_response(model_output):
+    matches = NUMBER_PATTERN.findall(model_output)
+    return matches[-1].replace(",", "").replace("−", "-") if matches else None
+
+
 def benchmark(task, path):
-    examples = load_mmlu(path)
-    format_prompt = unwrap_template("mmlu_zero_shot.prompt")
+    if task == "gsm8k":
+        examples = load_examples(path)
+        for row in examples:
+            row["answer"] = parse_gsm8k_response(row["answer"].rsplit("####", 1)[-1])
+    else:
+        examples = load_mmlu(path)
+    format_prompt = unwrap_template(f"{task}_zero_shot.prompt")
     return examples, [format_prompt.format(**row) for row in examples]
 
 
@@ -68,8 +83,14 @@ def evaluate(model, tokenizer, task, path, output, generator, limit, batch_size,
 
 def export_evaluation(task, predictions, output, generator, elapsed, seed):
     for row in predictions:
-        row["prediction"] = parse_mmlu_response(row, row["output"])
-        row["correct"] = row["prediction"] == row["answer"]
+        if task == "gsm8k":
+            row["prediction"] = parse_gsm8k_response(row["output"])
+            row["correct"] = row["prediction"] is not None and row["answer"] is not None and (
+                Decimal(row["prediction"]) == Decimal(row["answer"])
+            )
+        else:
+            row["prediction"] = parse_mmlu_response(row, row["output"])
+            row["correct"] = row["prediction"] == row["answer"]
     errors = [row for row in predictions if not row["correct"]]
     metrics = {
         "examples": len(predictions), "seconds": elapsed, "examples_per_second": len(predictions) / max(elapsed, 1e-9),
