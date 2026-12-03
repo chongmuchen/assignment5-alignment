@@ -40,3 +40,50 @@ def aggregate_loss_across_microbatch(per_token_policy_gradient_loss, mask, loss_
         raise NotImplementedError("This step implements sequence-averaged GRPO")
     per_sequence = per_token_policy_gradient_loss.masked_fill(~mask.bool(), 0).sum(dim=-1)
     return (per_sequence / mask.sum(dim=-1).clamp_min(1)).mean()
+
+
+def grpo_train_step(model, tokenizer, optimizer, gradient_accumulation_steps, max_grad_norm,
+                    reward_fn, repeated_prompts, rollout_responses, repeated_ground_truths, group_size,
+                    baseline="mean", advantage_eps=1e-6, advantage_normalizer="std",
+                    importance_reweighting_method="none", old_log_probs=None, cliprange=None,
+                    loss_normalization="sequence", normalization_constant=None):
+    from .log_probs import get_response_log_probs, tokenize_prompt_and_output
+
+    if gradient_accumulation_steps < 1:
+        raise ValueError("gradient_accumulation_steps must be positive")
+    rewards, metrics = compute_rollout_rewards(reward_fn, rollout_responses, repeated_ground_truths)
+    advantages, group_metrics = compute_group_normalized_rewards(
+        rewards, group_size, baseline, advantage_eps, advantage_normalizer
+    )
+    metrics.update(group_metrics)
+    batch = tokenize_prompt_and_output(repeated_prompts, rollout_responses, tokenizer)
+    device = next(model.parameters()).device
+    if batch["input_ids"].shape[1] == 0:
+        raise ValueError("An update requires at least one sequence with two or more tokens")
+    batch = {key: value.to(device) for key, value in batch.items()}
+    advantages = advantages.to(device)
+    num_rows = len(rollout_responses)
+    indices = torch.arange(num_rows, device=device)
+    optimizer.zero_grad(set_to_none=True)
+    total_loss = torch.zeros((), device=device)
+    entropy_sum = torch.zeros((), device=device)
+    num_response_tokens = torch.zeros((), device=device)
+    for microbatch in indices.tensor_split(min(num_rows, gradient_accumulation_steps)):
+        mask = batch["response_mask"][microbatch]
+        scores = get_response_log_probs(model, batch["input_ids"][microbatch], batch["labels"][microbatch], True)
+        per_token_loss, _ = compute_policy_gradient_loss(
+            advantages[microbatch], scores["log_probs"], importance_reweighting_method,
+            old_log_probs, cliprange, mask,
+        )
+        micro_loss = aggregate_loss_across_microbatch(per_token_loss, mask, loss_normalization, normalization_constant)
+        micro_loss = micro_loss * (len(microbatch) / num_rows)
+        micro_loss.backward()
+        total_loss += micro_loss.detach()
+        entropy_sum += scores["token_entropy"].detach().masked_fill(~mask, 0).sum()
+        num_response_tokens += mask.sum()
+
+    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm if max_grad_norm is not None else float("inf"))
+    optimizer.step()
+    optimizer.zero_grad(set_to_none=True)
+    metrics.update(gradient_norm=norm.detach(), token_entropy=entropy_sum / num_response_tokens.clamp_min(1))
+    return total_loss, metrics
