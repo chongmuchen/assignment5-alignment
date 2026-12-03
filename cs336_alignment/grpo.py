@@ -86,6 +86,10 @@ def grpo_train_step(model, tokenizer, optimizer, gradient_accumulation_steps, ma
     if batch["input_ids"].shape[1] == 0:
         raise ValueError("An update requires at least one sequence with two or more tokens")
     batch = {key: value.to(device) for key, value in batch.items()}
+    if importance_reweighting_method != "none":
+        if old_log_probs is None or old_log_probs.shape != batch["labels"].shape:
+            raise ValueError("Expected behavior-policy scores for every shifted input position")
+        old_log_probs = old_log_probs.to(device)
     advantages = advantages.to(device)
     num_rows = len(rollout_responses)
     indices = torch.arange(num_rows, device=device)
@@ -95,17 +99,23 @@ def grpo_train_step(model, tokenizer, optimizer, gradient_accumulation_steps, ma
     total_loss = torch.zeros((), device=device)
     entropy_sum = torch.zeros((), device=device)
     num_response_tokens = torch.zeros((), device=device)
+    clip_count = torch.zeros((), device=device)
+    clip_total = torch.zeros((), device=device)
     if indices.numel() == 0:
-        metrics.update(gradient_norm=total_loss, token_entropy=total_loss)
+        metrics.update(gradient_norm=total_loss, token_entropy=total_loss, clip_fraction=total_loss)
         return total_loss, metrics
 
     for microbatch in indices.split(ceil(num_rows / gradient_accumulation_steps)):
         mask = batch["response_mask"][microbatch]
         scores = get_response_log_probs(model, batch["input_ids"][microbatch], batch["labels"][microbatch], True)
-        per_token_loss, _ = compute_policy_gradient_loss(
+        behavior = old_log_probs[microbatch] if old_log_probs is not None else None
+        per_token_loss, loss_metrics = compute_policy_gradient_loss(
             advantages[microbatch], scores["log_probs"], importance_reweighting_method,
-            old_log_probs, cliprange, mask,
+            behavior, cliprange, mask,
         )
+        if "clip_count" in loss_metrics:
+            clip_count += loss_metrics["clip_count"]
+            clip_total += loss_metrics["clip_total"]
         micro_loss = aggregate_loss_across_microbatch(per_token_loss, mask, loss_normalization, normalization_constant)
         if loss_normalization == "sequence":
             micro_loss = micro_loss * (len(microbatch) / num_rows)
@@ -117,5 +127,6 @@ def grpo_train_step(model, tokenizer, optimizer, gradient_accumulation_steps, ma
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm if max_grad_norm is not None else float("inf"))
     optimizer.step()
     optimizer.zero_grad(set_to_none=True)
-    metrics.update(gradient_norm=norm.detach(), token_entropy=entropy_sum / num_response_tokens.clamp_min(1))
+    metrics.update(gradient_norm=norm.detach(), token_entropy=entropy_sum / num_response_tokens.clamp_min(1),
+                   clip_fraction=clip_count / clip_total.clamp_min(1), active_rows=len(indices))
     return total_loss, metrics

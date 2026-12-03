@@ -11,6 +11,7 @@ import torch
 
 from .generation import Completion, generate_local, load_model
 from .grpo import grpo_train_step
+from .log_probs import get_response_log_probs, tokenize_prompt_and_output
 from .prompting import PROMPT_FILES, get_math_prompt, load_examples, prepare_math, score_math
 from .vllm_utils import VLLMServer
 
@@ -36,6 +37,22 @@ class TrainConfig:
     seed: int = 0
     variant: str = "grpo"
     normalization_constant: int | None = None
+    train_batch_size: int | None = None
+    importance: str = "none"
+    cliprange: float | None = None
+
+
+@torch.no_grad()
+def get_behavior_log_probs(model, tokenizer, prompts, responses, microbatch_size):
+    batch = tokenize_prompt_and_output(prompts, responses, tokenizer)
+    device = next(model.parameters()).device
+    results = []
+    for start in range(0, len(prompts), microbatch_size):
+        stop = start + microbatch_size
+        results.append(get_response_log_probs(
+            model, batch["input_ids"][start:stop].to(device), batch["labels"][start:stop].to(device)
+        )["log_probs"].cpu())
+    return torch.cat(results)
 
 
 def train_grpo(model, tokenizer, train, validation, generate, reward_fn, config, log):
@@ -44,6 +61,11 @@ def train_grpo(model, tokenizer, train, validation, generate, reward_fn, config,
         raise ValueError("rollout_batch_size must be a positive multiple of group_size")
     if config.validation_every < 1 or config.steps < 1:
         raise ValueError("steps and validation_every must be positive")
+    train_batch_size = config.train_batch_size or config.rollout_batch_size
+    if train_batch_size < 1 or config.rollout_batch_size % train_batch_size or train_batch_size % config.group_size:
+        raise ValueError("Train batches must divide the rollout batch and contain complete groups")
+    if config.accumulation < 1:
+        raise ValueError("Gradient accumulation must be positive")
     baseline, normalizer, reduction = VARIANTS[config.variant]
     if reduction == "constant" and (config.normalization_constant is None or config.normalization_constant < 1):
         raise ValueError("Constant reduction needs a positive normalization_constant")
@@ -69,16 +91,28 @@ def train_grpo(model, tokenizer, train, validation, generate, reward_fn, config,
         responses = [completion.text for completion in completions]
         repeated_prompts = [prompt for prompt in prompts for _ in range(config.group_size)]
         repeated_targets = [target for target in targets for _ in range(config.group_size)]
-        loss, metrics = grpo_train_step(
-            model, tokenizer, optimizer, config.accumulation, config.max_grad_norm, reward_fn,
-            repeated_prompts, responses, repeated_targets, config.group_size,
-            baseline=baseline, advantage_normalizer=normalizer, loss_normalization=reduction,
-            normalization_constant=config.normalization_constant,
-        )
-        metrics = {key: value.item() if isinstance(value, torch.Tensor) else value for key, value in metrics.items()}
-        if step == 1 or step % 40 == 0:
-            metrics["rollouts"] = responses[:config.group_size]
-        log({"split": "train", "step": step, "loss": loss.item(), "seconds": perf_counter() - start, **metrics})
+        if len(responses) != len(repeated_prompts):
+            raise ValueError("Generator returned the wrong number of training responses")
+        train_slices = [slice(i, i + train_batch_size) for i in range(0, len(responses), train_batch_size)]
+        # All scores are captured with the behavior policy before the first optimizer step.
+        if config.importance != "none":
+            behavior = [get_behavior_log_probs(model, tokenizer, repeated_prompts[part], responses[part],
+                                                max(1, train_batch_size // config.accumulation)) for part in train_slices]
+        else:
+            behavior = [None] * len(train_slices)
+        for update, (part, old_log_probs) in enumerate(zip(train_slices, behavior, strict=True), 1):
+            loss, metrics = grpo_train_step(
+                model, tokenizer, optimizer, config.accumulation, config.max_grad_norm, reward_fn,
+                repeated_prompts[part], responses[part], repeated_targets[part], config.group_size,
+                baseline=baseline, advantage_normalizer=normalizer, loss_normalization=reduction,
+                normalization_constant=config.normalization_constant, importance_reweighting_method=config.importance,
+                old_log_probs=old_log_probs, cliprange=config.cliprange,
+            )
+            metrics = {key: value.item() if isinstance(value, torch.Tensor) else value for key, value in metrics.items()}
+            if update == 1 and (step == 1 or step % 40 == 0):
+                metrics["rollouts"] = responses[:config.group_size]
+            log({"split": "train", "step": step, "update": update, "loss": loss.item(),
+                 "seconds": perf_counter() - start, **metrics})
         if step % config.validation_every == 0 or step == config.steps:
             evaluate(step)
 
@@ -101,6 +135,9 @@ def main():
     parser.add_argument("--steps", type=int, default=200)
     parser.add_argument("--rollout-batch-size", type=int, default=256)
     parser.add_argument("--group-size", type=int, default=8)
+    parser.add_argument("--train-batch-size", type=int, help="defaults to the rollout batch size")
+    parser.add_argument("--importance", choices=("none", "noclip", "grpo", "gspo"), default="none")
+    parser.add_argument("--cliprange", type=float)
     parser.add_argument("--accumulation", type=int, default=32)
     parser.add_argument("--learning-rate", type=float, default=1e-5)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
@@ -135,11 +172,15 @@ def main():
 
     train = prepare_math(load_examples(args.train, args.train_limit), template)
     val = prepare_math(load_examples(args.validation, args.validation_limit), template)
+    cliprange = args.cliprange
+    if cliprange is None:
+        cliprange = {"grpo": 0.2, "gspo": 3e-4}.get(args.importance)
     config = TrainConfig(
         steps=args.steps, group_size=args.group_size, rollout_batch_size=args.rollout_batch_size,
         accumulation=args.accumulation, learning_rate=args.learning_rate, max_grad_norm=args.max_grad_norm,
         validation_every=args.validation_every, seed=args.seed, variant=args.variant,
-        normalization_constant=args.normalization_constant or args.rollout_batch_size * args.max_tokens,
+        normalization_constant=args.normalization_constant or (args.train_batch_size or args.rollout_batch_size) * args.max_tokens,
+        train_batch_size=args.train_batch_size, importance=args.importance, cliprange=cliprange,
     )
     args.output.mkdir(parents=True, exist_ok=True)
     with (args.output / "metrics.jsonl").open("x", encoding="utf-8") as file:
