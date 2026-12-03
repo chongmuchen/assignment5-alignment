@@ -40,17 +40,21 @@ def compute_policy_gradient_loss(raw_rewards_or_advantages, policy_log_probs, im
     if old_log_probs is None or old_log_probs.shape != policy_log_probs.shape:
         raise ValueError("Importance reweighting requires matching behavior-policy log-probabilities")
     log_ratio = policy_log_probs - old_log_probs.detach()
+    eligible = torch.ones_like(log_ratio, dtype=torch.bool) if response_mask is None else response_mask.bool()
+    if importance_reweighting_method == "gspo":
+        counts = eligible.sum(dim=-1, keepdim=True)
+        log_ratio = log_ratio.masked_fill(~eligible, 0).sum(dim=-1, keepdim=True) / counts.clamp_min(1)
+        eligible = counts > 0
     ratio = log_ratio.exp()
     objective = advantages * ratio
     if importance_reweighting_method == "noclip":
         return -objective, {}
-    if importance_reweighting_method != "grpo" or cliprange is None or cliprange < 0:
-        raise ValueError("Clipped GRPO requires a nonnegative clip range")
+    if importance_reweighting_method not in ("grpo", "gspo") or cliprange is None or cliprange < 0:
+        raise ValueError("Clipped importance reweighting requires a nonnegative clip range")
     clipped_objective = advantages * ratio.clamp(1 - cliprange, 1 + cliprange)
     clipped = (clipped_objective < objective).detach()
-    eligible = torch.ones_like(clipped) if response_mask is None else response_mask.bool()
     metrics = {"clip_count": (clipped & eligible).sum(), "clip_total": eligible.sum()}
-    return -torch.minimum(objective, clipped_objective), metrics
+    return -torch.minimum(objective, clipped_objective).expand_as(policy_log_probs), metrics
 
 
 def aggregate_loss_across_microbatch(per_token_policy_gradient_loss, mask, loss_normalization="sequence",
