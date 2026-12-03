@@ -13,7 +13,8 @@ class Completion:
 
 
 def load_model(model_path, device="cpu"):
-    model = AutoModelForCausalLM.from_pretrained(model_path, local_files_only=True).to(device)
+    kwargs = {"dtype": torch.bfloat16} if str(device).startswith("cuda") else {}
+    model = AutoModelForCausalLM.from_pretrained(model_path, local_files_only=True, **kwargs).to(device)
     tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
