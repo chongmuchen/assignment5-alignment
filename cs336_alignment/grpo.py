@@ -17,7 +17,7 @@ def compute_group_normalized_rewards(raw_rewards, group_size, baseline="mean", a
                                      advantage_normalizer="std"):
     if group_size < 1 or raw_rewards.numel() % group_size:
         raise ValueError("The reward batch must contain complete groups")
-    if baseline not in ("mean", "none") or advantage_normalizer not in ("std", "none"):
+    if baseline not in ("mean", "none") or advantage_normalizer not in ("std", "none", "mean"):
         raise ValueError("Unknown baseline or advantage normalizer")
     groups = raw_rewards.reshape(-1, group_size)
     means = groups.mean(dim=-1, keepdim=True)
@@ -25,6 +25,8 @@ def compute_group_normalized_rewards(raw_rewards, group_size, baseline="mean", a
     advantages = groups - means if baseline == "mean" else groups
     if advantage_normalizer == "std":
         advantages = advantages / (spread + advantage_eps)
+    elif advantage_normalizer == "mean":
+        advantages = advantages / (means + advantage_eps)
     return advantages.reshape_as(raw_rewards), {"group_reward_std_mean": spread.mean().detach().item()}
 
 
