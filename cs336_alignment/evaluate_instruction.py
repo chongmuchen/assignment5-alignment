@@ -15,7 +15,11 @@ from .generation import generate_local, load_model
 from .prompting import load_examples
 
 PROMPT_DIR = Path(__file__).with_name("prompts_safety")
-DEFAULT_DATA = {"mmlu": Path("data/mmlu/test"), "gsm8k": Path("data/gsm8k/test.jsonl")}
+DEFAULT_DATA = {
+    "mmlu": Path("data/mmlu/test"),
+    "gsm8k": Path("data/gsm8k/test.jsonl"),
+    "alpaca_eval": Path("data/alpaca_eval/alpaca_eval_gpt4_turbo.json"),
+}
 
 
 def unwrap_template(filename):
@@ -58,6 +62,8 @@ def benchmark(task, path):
         examples = load_examples(path)
         for row in examples:
             row["answer"] = parse_gsm8k_response(row["answer"].rsplit("####", 1)[-1])
+    elif task == "alpaca_eval":
+        examples = json.loads(path.read_text(encoding="utf-8"))
     else:
         examples = load_mmlu(path)
     format_prompt = unwrap_template(f"{task}_zero_shot.prompt")
@@ -82,6 +88,15 @@ def evaluate(model, tokenizer, task, path, output, generator, limit, batch_size,
 
 
 def export_evaluation(task, predictions, output, generator, elapsed, seed):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    throughput = {"examples": len(predictions), "seconds": elapsed,
+                  "examples_per_second": len(predictions) / max(elapsed, 1e-9)}
+    if task == "alpaca_eval":
+        records = [{"instruction": row["instruction"], "output": row["output"], "generator": generator,
+                    "dataset": row["dataset"]} for row in predictions]
+        with output.open("x", encoding="utf-8") as file:
+            json.dump(records, file, ensure_ascii=False, indent=2)
+        return throughput
     for row in predictions:
         if task == "gsm8k":
             row["prediction"] = parse_gsm8k_response(row["output"])
@@ -93,11 +108,10 @@ def export_evaluation(task, predictions, output, generator, elapsed, seed):
             row["correct"] = row["prediction"] == row["answer"]
     errors = [row for row in predictions if not row["correct"]]
     metrics = {
-        "examples": len(predictions), "seconds": elapsed, "examples_per_second": len(predictions) / max(elapsed, 1e-9),
+        **throughput,
         "accuracy": sum(row["correct"] for row in predictions) / len(predictions),
         "unparsed": sum(row["prediction"] is None for row in predictions),
     }
-    output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as file:
         json.dump({"metrics": metrics, "sample_errors": random.Random(seed).sample(errors, min(10, len(errors))),
                    "predictions": predictions}, file, ensure_ascii=False, indent=2)
