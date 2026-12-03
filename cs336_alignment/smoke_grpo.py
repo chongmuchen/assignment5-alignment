@@ -19,12 +19,22 @@ def tiny_model(seed):
     vocab = {word: index for index, word in enumerate(tokens)}
     native = Tokenizer(WordLevel(vocab=vocab, unk_token="<unk>"))
     native.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=native, pad_token="<pad>", eos_token="<eos>", unk_token="<unk>")
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=native, pad_token="<pad>", eos_token="<eos>", unk_token="<unk>"
+    )
     torch.manual_seed(seed)
-    model = GPT2LMHeadModel(GPT2Config(
-        vocab_size=len(vocab), n_positions=512, n_layer=1, n_head=2, n_embd=16,
-        eos_token_id=1, bos_token_id=1, pad_token_id=0,
-    ))
+    model = GPT2LMHeadModel(
+        GPT2Config(
+            vocab_size=len(vocab),
+            n_positions=512,
+            n_layer=1,
+            n_head=2,
+            n_embd=16,
+            eos_token_id=1,
+            bos_token_id=1,
+            pad_token_id=0,
+        )
+    )
     return model, tokenizer
 
 
@@ -44,17 +54,33 @@ def experiment(variant, seed, steps, importance="none"):
 
     reweighted = importance != "none"
     config = TrainConfig(
-        steps=steps, group_size=8, rollout_batch_size=16, accumulation=2, learning_rate=0.015,
-        validation_every=steps, seed=seed, variant=variant, normalization_constant=16,
-        train_batch_size=8 if reweighted else None, importance=importance, cliprange=0.2 if reweighted else None,
+        steps=steps,
+        group_size=8,
+        rollout_batch_size=16,
+        accumulation=2,
+        learning_rate=0.015,
+        validation_every=steps,
+        seed=seed,
+        variant=variant,
+        normalization_constant=16,
+        train_batch_size=8 if reweighted else None,
+        importance=importance,
+        cliprange=0.2 if reweighted else None,
     )
     rows = []
     train_grpo(model, tokenizer, train, validation, generate, reward, config, rows.append)
     gradient_norms = [row["gradient_norm"] for row in rows if row["split"] == "train"]
     assert all(torch.isfinite(torch.tensor(gradient_norms))) and any(norm > 0 for norm in gradient_norms)
     baseline, final = [row["reward"] for row in rows if row["split"] == "validation"]
-    return {"variant": variant, "importance": importance, "seed": seed, "steps": steps,
-            "initial_reward": baseline, "final_reward": final, "metrics": rows}
+    return {
+        "variant": variant,
+        "importance": importance,
+        "seed": seed,
+        "steps": steps,
+        "initial_reward": baseline,
+        "final_reward": final,
+        "metrics": rows,
+    }
 
 
 def main():
@@ -66,9 +92,16 @@ def main():
     torch.set_num_threads(1)
     results = [
         experiment(variant, seed, args.steps, importance)
-        for variant, importance in [("grpo", "none"), ("dr_grpo", "none"), ("rft", "none"),
-                                    ("maxrl", "none"), ("rms_advantage", "none"), ("grpo", "noclip"),
-                                    ("grpo", "grpo"), ("grpo", "gspo")]
+        for variant, importance in [
+            ("grpo", "none"),
+            ("dr_grpo", "none"),
+            ("rft", "none"),
+            ("maxrl", "none"),
+            ("rms_advantage", "none"),
+            ("grpo", "noclip"),
+            ("grpo", "grpo"),
+            ("grpo", "gspo"),
+        ]
         for seed in (0, 1, 2, 3)
     ]
     args.out.parent.mkdir(parents=True, exist_ok=True)

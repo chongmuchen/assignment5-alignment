@@ -25,9 +25,10 @@ def evaluate(model, reference, tokenizer, beta, pairs):
         totals[0] += loss.item()
         totals[1] += int(policy.item() > 0)
         totals[2] += int(relative.item() > 0)
-    return {key: value / len(pairs) for key, value in zip(
-        ("validation_loss", "accuracy", "reference_relative_accuracy"), totals, strict=True
-    )}
+    return {
+        key: value / len(pairs)
+        for key, value in zip(("validation_loss", "accuracy", "reference_relative_accuracy"), totals, strict=True)
+    }
 
 
 def train(model, reference, tokenizer, train_pairs, validation, args, log):
@@ -41,7 +42,7 @@ def train(model, reference, tokenizer, train_pairs, validation, args, log):
         order = rng.sample(train_pairs, len(train_pairs))
         for start in range(0, len(order), args.accumulation):
             model.train()
-            microbatches = order[start:start + args.accumulation]
+            microbatches = order[start : start + args.accumulation]
             optimizer.zero_grad(set_to_none=True)
             total_loss = 0.0
             for pair in microbatches:
@@ -51,8 +52,12 @@ def train(model, reference, tokenizer, train_pairs, validation, args, log):
             norm = torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
             optimizer.step()
             step += 1
-            metrics = {"step": step, "epoch": epoch + 1, "loss": total_loss / len(microbatches),
-                       "gradient_norm": norm.item()}
+            metrics = {
+                "step": step,
+                "epoch": epoch + 1,
+                "loss": total_loss / len(microbatches),
+                "gradient_norm": norm.item(),
+            }
             final = step == args.max_steps or (epoch + 1 == args.epochs and start + args.accumulation >= len(order))
             if step % args.eval_every == 0 or final:
                 validation_metrics = evaluate(model, reference, tokenizer, args.beta, validation)
@@ -92,11 +97,12 @@ def main():
     if len(pairs) <= args.validation_size:
         parser.error("the dataset must have more single-turn pairs than --validation-size")
     random.Random(args.seed).shuffle(pairs)
-    validation, train_pairs = pairs[:args.validation_size], pairs[args.validation_size:]
+    validation, train_pairs = pairs[: args.validation_size], pairs[args.validation_size :]
     model, tokenizer = load_model(args.model, args.device)
     reference, _ = load_model(args.model, args.reference_device)
     args.output.mkdir(parents=True, exist_ok=True)
     with (args.output / "metrics.jsonl").open("x", encoding="utf-8") as file:
+
         def log(row):
             line = json.dumps(row)
             file.write(line + "\n")

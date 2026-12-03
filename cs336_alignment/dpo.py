@@ -15,8 +15,10 @@ def _sequence_log_prob(model, tokens):
 def dpo_terms(lm, lm_ref, tokenizer, beta, prompt, response_chosen, response_rejected):
     if tokenizer.eos_token is None:
         raise ValueError("Preference scoring requires an EOS token")
-    chosen, rejected = [tokenizer.encode(format_instruction(prompt, response) + tokenizer.eos_token)
-                        for response in (response_chosen, response_rejected)]
+    chosen, rejected = [
+        tokenizer.encode(format_instruction(prompt, response) + tokenizer.eos_token)
+        for response in (response_chosen, response_rejected)
+    ]
     policy_margin = _sequence_log_prob(lm, chosen) - _sequence_log_prob(lm, rejected)
     with torch.no_grad():
         reference_margin = _sequence_log_prob(lm_ref, chosen) - _sequence_log_prob(lm_ref, rejected)

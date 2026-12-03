@@ -33,6 +33,9 @@ plots = [
 [tool.setuptools.packages.find]
 include = ["cs336_alignment*"]
 
+[tool.setuptools.package-data]
+cs336_alignment = ["prompts/*.prompt", "prompts_safety/*.prompt"]
+
 [tool.uv]
 package = true
 environments = [

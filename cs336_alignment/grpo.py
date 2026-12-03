@@ -6,17 +6,21 @@ import torch
 
 
 def compute_rollout_rewards(reward_fn, rollout_responses, repeated_ground_truths):
-    scores = [reward_fn(response, target) for response, target in
-              zip(rollout_responses, repeated_ground_truths, strict=True)]
+    scores = [
+        reward_fn(response, target) for response, target in zip(rollout_responses, repeated_ground_truths, strict=True)
+    ]
     if not scores:
         raise ValueError("A rollout batch must contain responses")
-    metrics = {f"{key}_mean": sum(score[key] for score in scores) / len(scores)
-               for key in ("reward", "format_reward", "answer_reward")}
+    metrics = {
+        f"{key}_mean": sum(score[key] for score in scores) / len(scores)
+        for key in ("reward", "format_reward", "answer_reward")
+    }
     return torch.tensor([score["reward"] for score in scores], dtype=torch.float32), metrics
 
 
-def compute_group_normalized_rewards(raw_rewards, group_size, baseline="mean", advantage_eps=1e-6,
-                                     advantage_normalizer="std"):
+def compute_group_normalized_rewards(
+    raw_rewards, group_size, baseline="mean", advantage_eps=1e-6, advantage_normalizer="std"
+):
     if group_size < 1 or raw_rewards.numel() % group_size:
         raise ValueError("The reward batch must contain complete groups")
     if baseline not in ("mean", "none") or advantage_normalizer not in ("std", "none", "mean", "rms"):
@@ -35,8 +39,14 @@ def compute_group_normalized_rewards(raw_rewards, group_size, baseline="mean", a
     return advantages.reshape_as(raw_rewards), {"group_reward_std_mean": spread.mean().detach().item()}
 
 
-def compute_policy_gradient_loss(raw_rewards_or_advantages, policy_log_probs, importance_reweighting_method="none",
-                                 old_log_probs=None, cliprange=None, response_mask=None):
+def compute_policy_gradient_loss(
+    raw_rewards_or_advantages,
+    policy_log_probs,
+    importance_reweighting_method="none",
+    old_log_probs=None,
+    cliprange=None,
+    response_mask=None,
+):
     advantages = raw_rewards_or_advantages.detach().reshape(-1, 1)
     if importance_reweighting_method == "none":
         return -advantages * policy_log_probs, {}
@@ -60,8 +70,9 @@ def compute_policy_gradient_loss(raw_rewards_or_advantages, policy_log_probs, im
     return -torch.minimum(objective, clipped_objective).expand_as(policy_log_probs), metrics
 
 
-def aggregate_loss_across_microbatch(per_token_policy_gradient_loss, mask, loss_normalization="sequence",
-                                     normalization_constant=None):
+def aggregate_loss_across_microbatch(
+    per_token_policy_gradient_loss, mask, loss_normalization="sequence", normalization_constant=None
+):
     per_sequence = per_token_policy_gradient_loss.masked_fill(~mask.bool(), 0).sum(dim=-1)
     if loss_normalization == "sequence":
         return (per_sequence / mask.sum(dim=-1).clamp_min(1)).mean()
@@ -70,11 +81,26 @@ def aggregate_loss_across_microbatch(per_token_policy_gradient_loss, mask, loss_
     raise ValueError("Constant normalization requires a positive normalization constant")
 
 
-def grpo_train_step(model, tokenizer, optimizer, gradient_accumulation_steps, max_grad_norm,
-                    reward_fn, repeated_prompts, rollout_responses, repeated_ground_truths, group_size,
-                    baseline="mean", advantage_eps=1e-6, advantage_normalizer="std",
-                    importance_reweighting_method="none", old_log_probs=None, cliprange=None,
-                    loss_normalization="sequence", normalization_constant=None):
+def grpo_train_step(
+    model,
+    tokenizer,
+    optimizer,
+    gradient_accumulation_steps,
+    max_grad_norm,
+    reward_fn,
+    repeated_prompts,
+    rollout_responses,
+    repeated_ground_truths,
+    group_size,
+    baseline="mean",
+    advantage_eps=1e-6,
+    advantage_normalizer="std",
+    importance_reweighting_method="none",
+    old_log_probs=None,
+    cliprange=None,
+    loss_normalization="sequence",
+    normalization_constant=None,
+):
     from .log_probs import get_response_log_probs, tokenize_prompt_and_output
 
     if gradient_accumulation_steps < 1:
@@ -113,8 +139,12 @@ def grpo_train_step(model, tokenizer, optimizer, gradient_accumulation_steps, ma
         scores = get_response_log_probs(model, batch["input_ids"][microbatch], batch["labels"][microbatch], True)
         behavior = old_log_probs[microbatch] if old_log_probs is not None else None
         per_token_loss, loss_metrics = compute_policy_gradient_loss(
-            advantages[microbatch], scores["log_probs"], importance_reweighting_method,
-            behavior, cliprange, mask,
+            advantages[microbatch],
+            scores["log_probs"],
+            importance_reweighting_method,
+            behavior,
+            cliprange,
+            mask,
         )
         if "clip_count" in loss_metrics:
             clip_count += loss_metrics["clip_count"]
@@ -127,9 +157,15 @@ def grpo_train_step(model, tokenizer, optimizer, gradient_accumulation_steps, ma
         entropy_sum += scores["token_entropy"].detach().masked_fill(~mask, 0).sum()
         num_response_tokens += mask.sum()
 
-    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm if max_grad_norm is not None else float("inf"))
+    norm = torch.nn.utils.clip_grad_norm_(
+        model.parameters(), max_grad_norm if max_grad_norm is not None else float("inf")
+    )
     optimizer.step()
     optimizer.zero_grad(set_to_none=True)
-    metrics.update(gradient_norm=norm.detach(), token_entropy=entropy_sum / num_response_tokens.clamp_min(1),
-                   clip_fraction=clip_count / clip_total.clamp_min(1), active_rows=len(indices))
+    metrics.update(
+        gradient_norm=norm.detach(),
+        token_entropy=entropy_sum / num_response_tokens.clamp_min(1),
+        clip_fraction=clip_count / clip_total.clamp_min(1),
+        active_rows=len(indices),
+    )
     return total_loss, metrics

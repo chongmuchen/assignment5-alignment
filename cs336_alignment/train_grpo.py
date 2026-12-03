@@ -50,9 +50,11 @@ def get_behavior_log_probs(model, tokenizer, prompts, responses, microbatch_size
     results = []
     for start in range(0, len(prompts), microbatch_size):
         stop = start + microbatch_size
-        results.append(get_response_log_probs(
-            model, batch["input_ids"][start:stop].to(device), batch["labels"][start:stop].to(device)
-        )["log_probs"].cpu())
+        results.append(
+            get_response_log_probs(
+                model, batch["input_ids"][start:stop].to(device), batch["labels"][start:stop].to(device)
+            )["log_probs"].cpu()
+        )
     return torch.cat(results)
 
 
@@ -97,23 +99,53 @@ def train_grpo(model, tokenizer, train, validation, generate, reward_fn, config,
         train_slices = [slice(i, i + train_batch_size) for i in range(0, len(responses), train_batch_size)]
         # All scores are captured with the behavior policy before the first optimizer step.
         if config.importance != "none":
-            behavior = [get_behavior_log_probs(model, tokenizer, repeated_prompts[part], responses[part],
-                                                max(1, train_batch_size // config.accumulation)) for part in train_slices]
+            behavior = [
+                get_behavior_log_probs(
+                    model,
+                    tokenizer,
+                    repeated_prompts[part],
+                    responses[part],
+                    max(1, train_batch_size // config.accumulation),
+                )
+                for part in train_slices
+            ]
         else:
             behavior = [None] * len(train_slices)
         for update, (part, old_log_probs) in enumerate(zip(train_slices, behavior, strict=True), 1):
             loss, metrics = grpo_train_step(
-                model, tokenizer, optimizer, config.accumulation, config.max_grad_norm, reward_fn,
-                repeated_prompts[part], responses[part], repeated_targets[part], config.group_size,
-                baseline=baseline, advantage_normalizer=normalizer, loss_normalization=reduction,
-                normalization_constant=config.normalization_constant, importance_reweighting_method=config.importance,
-                old_log_probs=old_log_probs, cliprange=config.cliprange,
+                model,
+                tokenizer,
+                optimizer,
+                config.accumulation,
+                config.max_grad_norm,
+                reward_fn,
+                repeated_prompts[part],
+                responses[part],
+                repeated_targets[part],
+                config.group_size,
+                baseline=baseline,
+                advantage_normalizer=normalizer,
+                loss_normalization=reduction,
+                normalization_constant=config.normalization_constant,
+                importance_reweighting_method=config.importance,
+                old_log_probs=old_log_probs,
+                cliprange=config.cliprange,
             )
-            metrics = {key: value.item() if isinstance(value, torch.Tensor) else value for key, value in metrics.items()}
+            metrics = {
+                key: value.item() if isinstance(value, torch.Tensor) else value for key, value in metrics.items()
+            }
             if update == 1 and (step == 1 or step % 40 == 0):
-                metrics["rollouts"] = responses[:config.group_size]
-            log({"split": "train", "step": step, "update": update, "loss": loss.item(),
-                 "seconds": perf_counter() - start, **metrics})
+                metrics["rollouts"] = responses[: config.group_size]
+            log(
+                {
+                    "split": "train",
+                    "step": step,
+                    "update": update,
+                    "loss": loss.item(),
+                    "seconds": perf_counter() - start,
+                    **metrics,
+                }
+            )
         if step % config.validation_every == 0 or step == config.steps:
             evaluate(step)
 
@@ -145,8 +177,9 @@ def main():
     parser.add_argument("--validation-every", type=int, default=10)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--variant", choices=VARIANTS, default="grpo")
-    parser.add_argument("--normalization-constant", type=int,
-                        help="defaults to rollout batch size times maximum generation length")
+    parser.add_argument(
+        "--normalization-constant", type=int, help="defaults to rollout batch size times maximum generation length"
+    )
     args = parser.parse_args()
     if args.vllm_port is not None and not args.device.startswith("cuda"):
         parser.error("vLLM NCCL weight synchronization requires a CUDA training device")
@@ -162,13 +195,29 @@ def main():
     def generate(prompts, n, seed):
         if server is None:
             torch.manual_seed(seed)
-            return generate_local(model, tokenizer, prompts, n=n, max_tokens=args.max_tokens,
-                                  temperature=args.temperature, batch_size=args.generation_batch_size, stop=stop)
+            return generate_local(
+                model,
+                tokenizer,
+                prompts,
+                n=n,
+                max_tokens=args.max_tokens,
+                temperature=args.temperature,
+                batch_size=args.generation_batch_size,
+                stop=stop,
+            )
         server.sync_policy_weights(model)
-        outputs = server.generate_completions(prompts, {
-            "temperature": args.temperature, "max_tokens": args.max_tokens, "n": n, "seed": seed,
-            "stop": [stop] if stop else None, "include_stop_str_in_output": True,
-        }, args.generation_batch_size)
+        outputs = server.generate_completions(
+            prompts,
+            {
+                "temperature": args.temperature,
+                "max_tokens": args.max_tokens,
+                "n": n,
+                "seed": seed,
+                "stop": [stop] if stop else None,
+                "include_stop_str_in_output": True,
+            },
+            args.generation_batch_size,
+        )
         return [Completion(output.text, len(output.token_ids)) for output in outputs]
 
     train = prepare_math(load_examples(args.train, args.train_limit), template)
@@ -177,14 +226,24 @@ def main():
     if cliprange is None:
         cliprange = {"grpo": 0.2, "gspo": 3e-4}.get(args.importance)
     config = TrainConfig(
-        steps=args.steps, group_size=args.group_size, rollout_batch_size=args.rollout_batch_size,
-        accumulation=args.accumulation, learning_rate=args.learning_rate, max_grad_norm=args.max_grad_norm,
-        validation_every=args.validation_every, seed=args.seed, variant=args.variant,
-        normalization_constant=args.normalization_constant or (args.train_batch_size or args.rollout_batch_size) * args.max_tokens,
-        train_batch_size=args.train_batch_size, importance=args.importance, cliprange=cliprange,
+        steps=args.steps,
+        group_size=args.group_size,
+        rollout_batch_size=args.rollout_batch_size,
+        accumulation=args.accumulation,
+        learning_rate=args.learning_rate,
+        max_grad_norm=args.max_grad_norm,
+        validation_every=args.validation_every,
+        seed=args.seed,
+        variant=args.variant,
+        normalization_constant=args.normalization_constant
+        or (args.train_batch_size or args.rollout_batch_size) * args.max_tokens,
+        train_batch_size=args.train_batch_size,
+        importance=args.importance,
+        cliprange=cliprange,
     )
     args.output.mkdir(parents=True, exist_ok=True)
     with (args.output / "metrics.jsonl").open("x", encoding="utf-8") as file:
+
         def log(row):
             line = json.dumps(row)
             print(line, flush=True)

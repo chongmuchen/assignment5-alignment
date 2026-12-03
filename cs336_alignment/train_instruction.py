@@ -102,6 +102,7 @@ def main():
     validation = PackedSFTDataset(tokenizer, args.validation, args.seq_length, shuffle=False)
     args.output.mkdir(parents=True, exist_ok=True)
     with (args.output / "metrics.jsonl").open("x", encoding="utf-8") as file:
+
         def log(row):
             line = json.dumps(row)
             file.write(line + "\n")

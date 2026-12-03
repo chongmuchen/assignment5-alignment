@@ -17,8 +17,8 @@ def tokenize_prompt_and_output(prompt_strs, output_strs, tokenizer):
     mask = torch.zeros_like(ids, dtype=torch.bool)
     for i, (prompt, output) in enumerate(zip(prompts, outputs, strict=True)):
         combined = prompt + output
-        ids[i, :len(combined)] = torch.tensor(combined, dtype=torch.long)
-        mask[i, len(prompt):len(combined)] = True
+        ids[i, : len(combined)] = torch.tensor(combined, dtype=torch.long)
+        mask[i, len(prompt) : len(combined)] = True
     return {"input_ids": ids[:, :-1], "labels": ids[:, 1:], "response_mask": mask[:, 1:]}
 
 

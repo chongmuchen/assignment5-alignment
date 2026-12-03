@@ -8,7 +8,13 @@ import random
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-ALPACA_TEMPLATE = Path(__file__).with_name("prompts_safety").joinpath("alpaca_sft.prompt").read_text(encoding="utf-8").removesuffix("\n")
+ALPACA_TEMPLATE = (
+    Path(__file__)
+    .with_name("prompts_safety")
+    .joinpath("alpaca_sft.prompt")
+    .read_text(encoding="utf-8")
+    .removesuffix("\n")
+)
 
 
 def format_instruction(instruction, response=""):
@@ -39,7 +45,7 @@ class PackedSFTDataset(Dataset):
             raise IndexError(index)
         start = index * self.seq_length
         stop = start + self.seq_length
-        return {"input_ids": self.tokens[start:stop], "labels": self.tokens[start + 1:stop + 1]}
+        return {"input_ids": self.tokens[start:stop], "labels": self.tokens[start + 1 : stop + 1]}
 
 
 def iterate_batches(dataset, batch_size, shuffle):
