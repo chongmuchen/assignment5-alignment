@@ -22,6 +22,7 @@ VARIANTS = {
     "dr_grpo": ("mean", "none", "constant"),
     "rft": ("none", "none", "constant"),
     "maxrl": ("mean", "mean", "constant"),
+    "rms_advantage": ("mean", "rms", "constant"),
 }
 
 
