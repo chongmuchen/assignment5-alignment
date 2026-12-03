@@ -1,0 +1,72 @@
+"""Compare baseline and instruction-tuned evaluations of the same examples."""
+
+import argparse
+import json
+from pathlib import Path
+import random
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def paired_rows(baseline, tuned, identity):
+    pairs = list(zip(baseline, tuned, strict=True))
+    if not pairs or any(identity(before) != identity(after) for before, after in pairs):
+        raise ValueError("Both runs must cover the same nonempty examples in the same order")
+    return pairs
+
+
+def compare_scored(baseline, tuned, identity, seed):
+    pairs = paired_rows(baseline["predictions"], tuned["predictions"], identity)
+    corrected = sum(not before["correct"] and after["correct"] for before, after in pairs)
+    regressed = sum(before["correct"] and not after["correct"] for before, after in pairs)
+    errors = [(before, after) for before, after in pairs if not after["correct"]]
+    examples = [
+        {
+            "question": before["question"],
+            "answer": before["answer"],
+            "baseline_output": before["output"],
+            "tuned_output": after["output"],
+        }
+        for before, after in random.Random(seed).sample(errors, min(10, len(errors)))
+    ]
+    baseline_metrics, tuned_metrics = baseline["metrics"], tuned["metrics"]
+    return {
+        "examples": len(pairs),
+        "baseline_metrics": baseline_metrics,
+        "tuned_metrics": tuned_metrics,
+        "accuracy_delta": tuned_metrics["accuracy"] - baseline_metrics["accuracy"],
+        "throughput_delta": tuned_metrics["examples_per_second"] - baseline_metrics["examples_per_second"],
+        "corrected": corrected,
+        "regressed": regressed,
+        "tuned_error_sample": examples,
+    }
+
+
+def compare_mmlu(baseline, tuned, seed):
+    def identity(row):
+        return row["subject"], row["question"], row["options"], row["answer"]
+
+    return compare_scored(read_json(baseline), read_json(tuned), identity, seed)
+
+
+COMPARISONS = {"mmlu": compare_mmlu}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("task", choices=COMPARISONS)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("tuned", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+    result = COMPARISONS[args.task](args.baseline, args.tuned, args.seed)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("x", encoding="utf-8") as file:
+        json.dump(result, file, ensure_ascii=False, indent=2)
+
+
+if __name__ == "__main__":
+    main()
