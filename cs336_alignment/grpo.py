@@ -1,5 +1,7 @@
 """Group-based policy gradient objectives and reduction."""
 
+from math import ceil
+
 import torch
 
 
@@ -70,11 +72,17 @@ def grpo_train_step(model, tokenizer, optimizer, gradient_accumulation_steps, ma
     advantages = advantages.to(device)
     num_rows = len(rollout_responses)
     indices = torch.arange(num_rows, device=device)
+    relevant = (advantages.reshape(-1) != 0) & batch["response_mask"].any(dim=-1)
+    indices = indices[relevant]
     optimizer.zero_grad(set_to_none=True)
     total_loss = torch.zeros((), device=device)
     entropy_sum = torch.zeros((), device=device)
     num_response_tokens = torch.zeros((), device=device)
-    for microbatch in indices.tensor_split(min(num_rows, gradient_accumulation_steps)):
+    if indices.numel() == 0:
+        metrics.update(gradient_norm=total_loss, token_entropy=total_loss)
+        return total_loss, metrics
+
+    for microbatch in indices.split(ceil(num_rows / gradient_accumulation_steps)):
         mask = batch["response_mask"][microbatch]
         scores = get_response_log_probs(model, batch["input_ids"][microbatch], batch["labels"][microbatch], True)
         per_token_loss, _ = compute_policy_gradient_loss(
@@ -82,7 +90,8 @@ def grpo_train_step(model, tokenizer, optimizer, gradient_accumulation_steps, ma
             old_log_probs, cliprange, mask,
         )
         micro_loss = aggregate_loss_across_microbatch(per_token_loss, mask, loss_normalization, normalization_constant)
-        micro_loss = micro_loss * (len(microbatch) / num_rows)
+        if loss_normalization == "sequence":
+            micro_loss = micro_loss * (len(microbatch) / num_rows)
         micro_loss.backward()
         total_loss += micro_loss.detach()
         entropy_sum += scores["token_entropy"].detach().masked_fill(~mask, 0).sum()

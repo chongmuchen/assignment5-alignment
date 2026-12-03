@@ -15,6 +15,15 @@ from .prompting import PROMPT_FILES, get_math_prompt, load_examples, prepare_mat
 from .vllm_utils import VLLMServer
 
 
+VARIANTS = {
+    "grpo": ("mean", "std", "sequence"),
+    "grpo_constant": ("mean", "std", "constant"),
+    "dr_grpo": ("mean", "none", "constant"),
+    "rft": ("none", "none", "constant"),
+    "maxrl": ("mean", "mean", "constant"),
+}
+
+
 @dataclass
 class TrainConfig:
     steps: int = 200
@@ -25,6 +34,8 @@ class TrainConfig:
     max_grad_norm: float = 1.0
     validation_every: int = 10
     seed: int = 0
+    variant: str = "grpo"
+    normalization_constant: int | None = None
 
 
 def train_grpo(model, tokenizer, train, validation, generate, reward_fn, config, log):
@@ -33,6 +44,9 @@ def train_grpo(model, tokenizer, train, validation, generate, reward_fn, config,
         raise ValueError("rollout_batch_size must be a positive multiple of group_size")
     if config.validation_every < 1 or config.steps < 1:
         raise ValueError("steps and validation_every must be positive")
+    baseline, normalizer, reduction = VARIANTS[config.variant]
+    if reduction == "constant" and (config.normalization_constant is None or config.normalization_constant < 1):
+        raise ValueError("Constant reduction needs a positive normalization_constant")
     prompts_per_step = config.rollout_batch_size // config.group_size
     if len(train) < prompts_per_step or not validation:
         raise ValueError("Need enough training examples for one batch and at least one validation example")
@@ -58,6 +72,8 @@ def train_grpo(model, tokenizer, train, validation, generate, reward_fn, config,
         loss, metrics = grpo_train_step(
             model, tokenizer, optimizer, config.accumulation, config.max_grad_norm, reward_fn,
             repeated_prompts, responses, repeated_targets, config.group_size,
+            baseline=baseline, advantage_normalizer=normalizer, loss_normalization=reduction,
+            normalization_constant=config.normalization_constant,
         )
         metrics = {key: value.item() if isinstance(value, torch.Tensor) else value for key, value in metrics.items()}
         if step == 1 or step % 40 == 0:
@@ -90,6 +106,9 @@ def main():
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--validation-every", type=int, default=10)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--variant", choices=VARIANTS, default="grpo")
+    parser.add_argument("--normalization-constant", type=int,
+                        help="defaults to rollout batch size times maximum generation length")
     args = parser.parse_args()
     if args.vllm_port is not None and not args.device.startswith("cuda"):
         parser.error("vLLM NCCL weight synchronization requires a CUDA training device")
@@ -119,7 +138,8 @@ def main():
     config = TrainConfig(
         steps=args.steps, group_size=args.group_size, rollout_batch_size=args.rollout_batch_size,
         accumulation=args.accumulation, learning_rate=args.learning_rate, max_grad_norm=args.max_grad_norm,
-        validation_every=args.validation_every, seed=args.seed,
+        validation_every=args.validation_every, seed=args.seed, variant=args.variant,
+        normalization_constant=args.normalization_constant or args.rollout_batch_size * args.max_tokens,
     )
     args.output.mkdir(parents=True, exist_ok=True)
     with (args.output / "metrics.jsonl").open("x", encoding="utf-8") as file:
