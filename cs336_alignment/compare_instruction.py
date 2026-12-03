@@ -51,7 +51,23 @@ def compare_mmlu(baseline, tuned, seed):
     return compare_scored(read_json(baseline), read_json(tuned), identity, seed)
 
 
-COMPARISONS = {"mmlu": compare_mmlu}
+def compare_gsm8k(baseline, tuned, seed):
+    def identity(row):
+        return row["question"], row["answer"]
+
+    base, trained = read_json(baseline), read_json(tuned)
+    compared = compare_scored(base, trained, identity, seed)
+    pairs = paired_rows(base["predictions"], trained["predictions"], identity)
+    compared["newly_parseable"] = sum(
+        before["prediction"] is None and after["prediction"] is not None for before, after in pairs
+    )
+    compared["no_longer_parseable"] = sum(
+        before["prediction"] is not None and after["prediction"] is None for before, after in pairs
+    )
+    return compared
+
+
+COMPARISONS = {"mmlu": compare_mmlu, "gsm8k": compare_gsm8k}
 
 
 def main():
