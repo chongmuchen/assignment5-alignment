@@ -70,7 +70,8 @@ def experiment(variant, seed, steps, importance="none", off_policy=False):
     )
     rows = []
     train_grpo(model, tokenizer, train, validation, generate, reward, config, rows.append)
-    gradient_norms = [row["gradient_norm"] for row in rows if row["split"] == "train"]
+    training_rows = [row for row in rows if row["split"] == "train"]
+    gradient_norms = [row["gradient_norm"] for row in training_rows]
     assert all(torch.isfinite(torch.tensor(gradient_norms))) and any(norm > 0 for norm in gradient_norms)
     baseline, final = [row["reward"] for row in rows if row["split"] == "validation"]
     return {
@@ -80,7 +81,8 @@ def experiment(variant, seed, steps, importance="none", off_policy=False):
         "steps": steps,
         "rollout_batch_size": config.rollout_batch_size,
         "train_batch_size": train_batch_size or config.rollout_batch_size,
-        "updates": len(gradient_norms),
+        "train_batches": len(training_rows),
+        "updates": sum(row.get("active_rows", 0) > 0 for row in training_rows),
         "initial_reward": baseline,
         "final_reward": final,
         "metrics": rows,
