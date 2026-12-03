@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import random
+from statistics import mean
 
 
 def read_json(path):
@@ -67,7 +68,31 @@ def compare_gsm8k(baseline, tuned, seed):
     return compared
 
 
-COMPARISONS = {"mmlu": compare_mmlu, "gsm8k": compare_gsm8k}
+def compare_alpaca(baseline, tuned, seed):
+    def identity(row):
+        return row["dataset"], row["instruction"]
+
+    pairs = paired_rows(read_json(baseline), read_json(tuned), identity)
+    changed = [(before, after) for before, after in pairs if before["output"] != after["output"]]
+    sample = random.Random(seed).sample(changed, min(10, len(changed)))
+    return {
+        "examples": len(pairs),
+        "changed_outputs": len(changed),
+        "baseline_mean_output_chars": mean(len(before["output"]) for before, _ in pairs),
+        "tuned_mean_output_chars": mean(len(after["output"]) for _, after in pairs),
+        "changed_output_sample": [
+            {
+                "dataset": before["dataset"],
+                "instruction": before["instruction"],
+                "baseline_output": before["output"],
+                "tuned_output": after["output"],
+            }
+            for before, after in sample
+        ],
+    }
+
+
+COMPARISONS = {"mmlu": compare_mmlu, "gsm8k": compare_gsm8k, "alpaca_eval": compare_alpaca}
 
 
 def main():
